@@ -22,6 +22,7 @@ import os
 import platform
 import re
 import subprocess
+import sys
 
 _IS_WINDOWS = platform.system() == "Windows"
 from pathlib import Path
@@ -54,19 +55,33 @@ def _kill_port_process(port: int) -> None:
                         except subprocess.SubprocessError:
                             pass
         else:
-            result = subprocess.run(
-                ["fuser", f"{port}/tcp"],
-                capture_output=True, timeout=5,
-            )
-            if result.returncode == 0:
-                subprocess.run(
-                    ["fuser", "-k", f"{port}/tcp"],
+            if sys.platform.startswith("freebsd"):
+                # FreeBSD has no fuser — use sockstat to find the PID.
+                result = subprocess.run(
+                    ["sockstat", "-46", "-l", "-p", str(port)],
+                    capture_output=True, text=True, timeout=5,
+                )
+                for line in result.stdout.splitlines():
+                    fields = line.split()
+                    # sockstat columns: USER COMMAND PID FD PROTO LOCAL ADDRESS FOREIGN ADDRESS
+                    if len(fields) >= 3 and fields[2].isdigit():
+                        try:
+                            os.kill(int(fields[2]), 15)
+                        except (OSError, ValueError):
+                            pass
+            else:
+                result = subprocess.run(
+                    ["fuser", f"{port}/tcp"],
                     capture_output=True, timeout=5,
                 )
+                if result.returncode == 0:
+                    subprocess.run(
+                        ["fuser", "-k", f"{port}/tcp"],
+                        capture_output=True, timeout=5,
+                    )
     except Exception:
         pass
 
-import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from gateway.config import Platform, PlatformConfig

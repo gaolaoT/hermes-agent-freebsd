@@ -4777,6 +4777,12 @@ For more help on a command:
     # gateway setup
     gateway_subparsers.add_parser("setup", help="Configure messaging platforms")
 
+    # gateway ensure-running (FreeBSD keepalive entry point, invoked from cron)
+    gateway_subparsers.add_parser(
+        "ensure-running",
+        help="Start the gateway if it is not running (FreeBSD cron keepalive)"
+    )
+
     gateway_parser.set_defaults(func=cmd_gateway)
     
     # =========================================================================

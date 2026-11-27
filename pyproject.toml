@@ -74,6 +74,16 @@ termux = [
   "hermes-agent[honcho]",
   "hermes-agent[acp]",
 ]
+freebsd = [
+  # FreeBSD / serv00.net path: wheels for Rust extensions (pydantic-core,
+  # cryptography, jiter, ctranslate2, onnxruntime) are not published for
+  # FreeBSD, so this extra is intentionally minimal. Use together with
+  # constraints-freebsd.txt and the jiter shim in packaging/freebsd/.
+  # See docs/SERV00.md for the full install procedure.
+  "hermes-agent[cron]",
+  "hermes-agent[cli]",
+  "hermes-agent[pty]",
+]
 dingtalk = ["dingtalk-stream>=0.1.0,<1"]
 feishu = ["lark-oapi>=1.5.3,<2"]
 web = ["fastapi>=0.104.0,<1", "uvicorn[standard]>=0.24.0,<1"]

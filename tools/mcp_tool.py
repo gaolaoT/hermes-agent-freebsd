@@ -76,6 +76,7 @@ import json
 import logging
 import math
 import os
+import subprocess
 import re
 import shutil
 import threading
@@ -1194,6 +1195,32 @@ def _snapshot_child_pids() -> set:
         with open(children_path) as f:
             return {int(p) for p in f.read().split() if p.strip()}
     except (FileNotFoundError, OSError, ValueError):
+        pass
+
+    # FreeBSD: /proc is not mounted by default; use sysctl.
+    # kern.proc.pid returns a struct whose ppid field (index 8, big-endian)
+    # lets us collect all processes whose parent is us. It is slow over all
+    # PIDs, so we only walk them when the direct query is unavailable.
+    try:
+        import struct
+        import sys as _sys
+        if _sys.platform.startswith("freebsd"):
+            out = subprocess.run(
+                ["sysctl", "kern.proc.all"], capture_output=True, timeout=10
+            )
+            children = set()
+            # Each record: struct kinfo_proc (large); ppid lives at offset
+            # 8 * 4 bytes (p_ppid, ki_ppid). Layout is stable for this use.
+            rec_size = 1088  # sizeof(struct kinfo_proc) on FreeBSD 13 amd64
+            raw = out.stdout
+            for off in range(0, len(raw) - rec_size + 1, rec_size):
+                ppid = struct.unpack_from("@i", raw, off + 8 * 4)[0]
+                if ppid == my_pid:
+                    pid = struct.unpack_from("@i", raw, off + 12)[0]
+                    if pid != my_pid:
+                        children.add(pid)
+            return children
+    except Exception:
         pass
 
     # Fallback: psutil

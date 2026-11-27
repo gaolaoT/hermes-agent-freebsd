@@ -1,0 +1,34 @@
+# FreeBSD dependency constraints for Hermes Agent (serv00.net & similar hosts).
+#
+# Usage:
+#   python -m pip install -e '.[freebsd]' -c constraints-freebsd.txt
+#
+# FreeBSD has no binary wheels on PyPI for many Rust/C extensions that the
+# default dependency set pulls in (pydantic-core, cryptography, jiter,
+# ctranslate2, onnxruntime, ...). This file pins versions that either
+# ship pure-Python wheels or are known to compile with the stock FreeBSD
+# clang toolchain.
+#
+# Companion pieces:
+#   packaging/freebsd/jiter_shim/   pure-Python `jiter` replacement
+#   scripts/install-serv00.sh       end-to-end installer for serv00.net
+
+# ── aiohttp: 3.14.4+ reintroduced a pure-Python (py3-none-any) wheel ──
+aiohttp>=3.14.4,<4
+
+# multidict / yarl / frozenlist / propcache ship py3-none-any wheels alongside
+# the C-accelerated ones — pip falls back to pure wheels on FreeBSD.
+multidict>=6.7
+yarl>=1.22
+frozenlist>=1.8
+propcache>=0.4
+
+# ── pydantic 1.x is pure Python (py3-none-any) ──
+# openai / anthropic / parallel-web declare `pydantic>=1.9` and both SDKs ship
+# a PYDANTIC_V1 compatibility layer, so v1 works. pydantic 2.x requires
+# pydantic-core (Rust) which cannot be built without cargo.
+pydantic>=1.10.27,<2
+
+# C extensions without FreeBSD wheels — pinned to versions whose sdists
+# build with clang when headers are present. If your host lacks Python
+# headers, install with the script, which skips these via --no-deps.

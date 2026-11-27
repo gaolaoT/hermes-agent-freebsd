@@ -221,8 +221,16 @@ def find_gateway_pids(exclude_pids: set | None = None, all_profiles: bool = Fals
                             pass
                     current_cmd = ""
         else:
+            # Linux uses `ps eww` (procps) to append the environment to the
+            # command line so HERMES_HOME-based profile matching works.
+            # FreeBSD's ps has no equivalent for showing another process's
+            # environment, so we use plain `command=` — profile matching then
+            # falls back to command-line pattern matching only.
+            ps_cmd = (["ps", "eww", "-ax", "-o", "pid=,command="]
+                      if not is_freebsd()
+                      else ["ps", "-ax", "-o", "pid=,command="])
             result = subprocess.run(
-                ["ps", "eww", "-ax", "-o", "pid=,command="],
+                ps_cmd,
                 capture_output=True,
                 text=True,
                 timeout=10,
@@ -331,7 +339,11 @@ def is_linux() -> bool:
     return sys.platform.startswith('linux')
 
 
-from hermes_constants import is_container, is_termux, is_wsl
+def is_freebsd() -> bool:
+    return sys.platform.startswith('freebsd')
+
+
+from hermes_constants import is_container, is_freebsd, is_termux, is_wsl
 
 
 def _wsl_systemd_operational() -> bool:
@@ -367,6 +379,152 @@ def is_macos() -> bool:
 
 def is_windows() -> bool:
     return sys.platform == 'win32'
+
+
+# =============================================================================
+# FreeBSD (serv00.net and similar shared hosts) — nohup-based background mode
+# =============================================================================
+
+def _freebsd_gateway_log_path() -> Path:
+    from hermes_constants import get_hermes_home
+    home = get_hermes_home()
+    logs_dir = home / "logs"
+    try:
+        logs_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return logs_dir / "gateway.log"
+
+
+def _freebsd_hermes_entrypoint() -> list:
+    """Return the command prefix that launches the hermes CLI on FreeBSD.
+
+    Prefers the venv-installed ``hermes`` entry point (same directory layout
+    the official installer creates); falls back to ``python -m hermes_cli.main``.
+    """
+    venv_hermes = PROJECT_ROOT / "venv" / "bin" / "hermes"
+    if venv_hermes.exists():
+        return [str(venv_hermes)]
+    return [sys.executable, "-m", "hermes_cli.main"]
+
+
+def _freebsd_start_gateway_background() -> int:
+    """Start the gateway detached via nohup; returns the spawned PID (0 on failure)."""
+    cmd = _freebsd_hermes_entrypoint() + ["gateway", "run", "--replace"]
+    log_path = _freebsd_gateway_log_path()
+    try:
+        with open(log_path, "ab") as log_file:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(PROJECT_ROOT),
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        return proc.pid
+    except OSError as exc:
+        print(f"✗ Failed to start gateway: {exc}")
+        return 0
+
+
+def _freebsd_install_cron_keepalive() -> bool:
+    """Install a cron entry that restarts the gateway if it is not running.
+
+    serv00 and other FreeBSD shared hosts periodically reap long-running
+    processes; a frequent crontab job acts as a poor man's service manager.
+    Uses the standard `crontab` command available on FreeBSD.
+    """
+    entry = (
+        "*/5 * * * * {hermes} gateway ensure-running >> {log} 2>&1"
+    ).format(
+        hermes=" ".join(_freebsd_hermes_entrypoint()),
+        log=_freebsd_gateway_log_path(),
+    )
+    try:
+        current = subprocess.run(
+            ["crontab", "-l"], capture_output=True, text=True, timeout=10
+        )
+        existing = (current.stdout or "") if current.returncode == 0 else ""
+        if "gateway ensure-running" in existing:
+            return True  # already installed
+        merged = (existing.rstrip() + "\n" + entry + "\n").lstrip("\n")
+        proc = subprocess.run(
+            ["crontab", "-"], input=merged, capture_output=True, text=True, timeout=10
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _freebsd_remove_cron_keepalive() -> bool:
+    try:
+        current = subprocess.run(
+            ["crontab", "-l"], capture_output=True, text=True, timeout=10
+        )
+        if current.returncode != 0:
+            return True
+        lines = [
+            line for line in (current.stdout or "").splitlines()
+            if "gateway ensure-running" not in line
+        ]
+        proc = subprocess.run(
+            ["crontab", "-"], input="\n".join(lines) + "\n",
+            capture_output=True, text=True, timeout=10
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def freebsd_gateway_ensure_running() -> None:
+    """Cron entry point: start the gateway only if it is not already running."""
+    from gateway.status import get_running_pid
+    pid = get_running_pid()
+    if pid:
+        return
+    spawned = _freebsd_start_gateway_background()
+    if spawned:
+        print(f"[keepalive] gateway was down — restarted as PID {spawned}")
+
+
+def freebsd_gateway_install() -> None:
+    """Install the gateway as a nohup background process + cron keepalive."""
+    pid = _freebsd_start_gateway_background()
+    if not pid:
+        sys.exit(1)
+    print(f"✓ Gateway started in background (PID {pid})")
+    print(f"  Logs: {_freebsd_gateway_log_path()}")
+    if _freebsd_install_cron_keepalive():
+        print("✓ Cron keepalive installed (checks every 5 minutes)")
+        print("  Remove later with: hermes gateway uninstall")
+    else:
+        print("⚠ Could not install cron keepalive (no crontab access?)")
+        print("  Restart manually if the process is reaped: hermes gateway start")
+
+
+def freebsd_gateway_uninstall() -> None:
+    """Stop the gateway and remove the cron keepalive."""
+    _freebsd_remove_cron_keepalive()
+    stopped = stop_profile_gateway()
+    if stopped:
+        print("✓ Gateway stopped and cron keepalive removed")
+    else:
+        print("✓ Cron keepalive removed (gateway was not running)")
+
+
+def freebsd_gateway_start() -> None:
+    """Start the gateway in the background (nohup)."""
+    pid = _freebsd_start_gateway_background()
+    if not pid:
+        sys.exit(1)
+    print(f"✓ Gateway started in background (PID {pid})")
+    print(f"  Logs: {_freebsd_gateway_log_path()}")
+    print("  Stop with: hermes gateway stop")
+
+
+def supports_freebsd_services() -> bool:
+    return is_freebsd()
 
 
 # =============================================================================
@@ -2849,6 +3007,10 @@ def gateway_command(args):
         gateway_setup()
         return
 
+    if subcmd == "ensure-running":
+        freebsd_gateway_ensure_running()
+        return
+
     # Service management commands
     if subcmd == "install":
         if is_managed():
@@ -2861,6 +3023,9 @@ def gateway_command(args):
             print("Gateway service installation is not supported on Termux.")
             print("Run manually: hermes gateway")
             sys.exit(1)
+        if is_freebsd():
+            freebsd_gateway_install()
+            return
         if supports_systemd_services():
             if is_wsl():
                 print_warning("WSL detected — systemd services may not survive WSL restarts.")
@@ -2902,6 +3067,9 @@ def gateway_command(args):
             print("Gateway service uninstall is not supported on Termux because there is no managed service to remove.")
             print("Stop manual runs with: hermes gateway stop")
             sys.exit(1)
+        if is_freebsd():
+            freebsd_gateway_uninstall()
+            return
         if supports_systemd_services():
             systemd_uninstall(system=system)
         elif is_macos():
@@ -2923,6 +3091,9 @@ def gateway_command(args):
             print("Gateway service start is not supported on Termux because there is no system service manager.")
             print("Run manually: hermes gateway")
             sys.exit(1)
+        if is_freebsd():
+            freebsd_gateway_start()
+            return
         if supports_systemd_services():
             systemd_start(system=system)
         elif is_macos():
@@ -3080,6 +3251,10 @@ def gateway_command(args):
                 if is_termux():
                     print("Termux note:")
                     print("  Android may stop background jobs when Termux is suspended")
+                elif is_freebsd():
+                    print("FreeBSD note:")
+                    print("  The gateway is running in background (nohup) mode.")
+                    print("  Logs: ~/.hermes/logs/gateway.log")
                 elif is_wsl():
                     print("WSL note:")
                     print("  The gateway is running in foreground/manual mode (recommended for WSL).")
@@ -3101,6 +3276,9 @@ def gateway_command(args):
                 print("  hermes gateway run      # Run in foreground")
                 if is_termux():
                     print("  nohup hermes gateway run > ~/.hermes/logs/gateway.log 2>&1 &  # Best-effort background start")
+                elif is_freebsd():
+                    print("  hermes gateway install  # Background start + cron keepalive (recommended)")
+                    print("  hermes gateway start    # One-shot background start")
                 elif is_wsl():
                     print("  tmux new -s hermes 'hermes gateway run'         # persistent via tmux")
                     print("  nohup hermes gateway run > ~/.hermes/logs/gateway.log 2>&1 &  # background")

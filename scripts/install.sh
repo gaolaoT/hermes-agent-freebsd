@@ -171,6 +171,11 @@ detect_os() {
             OS="macos"
             DISTRO="macos"
             ;;
+        FreeBSD*)
+            OS="freebsd"
+            DISTRO="freebsd"
+            log_info "FreeBSD detected — installing without uv (stdlib venv + pip)."
+            ;;
         CYGWIN*|MINGW*|MSYS*)
             OS="windows"
             DISTRO="windows"
@@ -195,6 +200,12 @@ detect_os() {
 install_uv() {
     if [ "$DISTRO" = "termux" ]; then
         log_info "Termux detected — using Python's stdlib venv + pip instead of uv"
+        UV_CMD=""
+        return 0
+    fi
+
+    if [ "$OS" = "freebsd" ]; then
+        log_info "FreeBSD detected — uv has no FreeBSD builds, using stdlib venv + pip"
         UV_CMD=""
         return 0
     fi
@@ -270,6 +281,23 @@ check_python() {
     fi
 
     log_info "Checking Python $PYTHON_VERSION..."
+
+    # FreeBSD: no uv — check the system python directly
+    if [ -z "$UV_CMD" ]; then
+        for py_candidate in python3.11 python3.12 python3; do
+            if command -v "$py_candidate" &> /dev/null; then
+                PYTHON_PATH="$(command -v "$py_candidate")"
+                if "$PYTHON_PATH" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
+                    PYTHON_FOUND_VERSION=$($PYTHON_PATH --version 2>/dev/null)
+                    log_success "Python found: $PYTHON_FOUND_VERSION"
+                    return 0
+                fi
+            fi
+        done
+        log_error "Python >= 3.11 not found"
+        log_info "FreeBSD/serv00 ships Python 3.11 — ensure it is available on PATH"
+        exit 1
+    fi
 
     # Let uv handle Python — it can download and manage Python versions
     # First check if a suitable Python is already available
@@ -765,8 +793,8 @@ setup_venv() {
         return 0
     fi
 
-    if [ "$DISTRO" = "termux" ]; then
-        log_info "Creating virtual environment with Termux Python..."
+    if [ "$DISTRO" = "termux" ] || [ "$OS" = "freebsd" ]; then
+        log_info "Creating virtual environment with system Python..."
 
         if [ -d "venv" ]; then
             log_info "Virtual environment already exists, recreating..."
@@ -828,6 +856,47 @@ install_deps() {
         if [ -d "tinker-atropos" ] && [ -f "tinker-atropos/pyproject.toml" ]; then
             log_info "tinker-atropos submodule found — skipping install (optional, for RL training)"
             log_info "  To install later: $PIP_PYTHON -m pip install -e \"./tinker-atropos\""
+        fi
+
+        log_success "All dependencies installed"
+        return 0
+    fi
+
+    if [ "$OS" = "freebsd" ]; then
+        if [ "$USE_VENV" = true ]; then
+            export VIRTUAL_ENV="$INSTALL_DIR/venv"
+            PIP_PYTHON="$INSTALL_DIR/venv/bin/python"
+        else
+            PIP_PYTHON="$PYTHON_PATH"
+        fi
+
+        "$PIP_PYTHON" -m pip install --upgrade pip setuptools wheel >/dev/null
+
+        # FreeBSD constraints pin pure-Python versions of deps whose binary
+        # wheels are not published for FreeBSD (Rust/Cython extensions).
+        CONSTRAINT_ARGS=""
+        if [ -f "constraints-freebsd.txt" ]; then
+            CONSTRAINT_ARGS="-c constraints-freebsd.txt"
+        fi
+
+        # serv00 has no Rust toolchain and no compiled wheels for many deps;
+        # install a curated extra set mirroring the Termux profile, then
+        # fall back to base install if any extra fails.
+        FREEBSD_EXTRAS="cron,cli,pty,mcp"
+        if ! "$PIP_PYTHON" -m pip install -e ".[$FREEBSD_EXTRAS]" $CONSTRAINT_ARGS; then
+            log_warn "FreeBSD feature install failed, trying base install..."
+            if ! "$PIP_PYTHON" -m pip install -e "." $CONSTRAINT_ARGS; then
+                log_error "Package installation failed on FreeBSD."
+                log_info "See docs/SERV00.md for manual dependency installation guidance."
+                exit 1
+            fi
+        fi
+
+        log_success "Main package installed"
+        log_info "FreeBSD note: voice/whatsapp/web extras are not installed (no binary wheels on FreeBSD)."
+
+        if [ -d "tinker-atropos" ] && [ -f "tinker-atropos/pyproject.toml" ]; then
+            log_info "tinker-atropos submodule found — skipping install (optional, for RL training)"
         fi
 
         log_success "All dependencies installed"

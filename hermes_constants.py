@@ -5,6 +5,7 @@ without risk of circular imports.
 """
 
 import os
+import sys
 from pathlib import Path
 
 
@@ -166,6 +167,15 @@ def is_termux() -> bool:
     """
     prefix = os.getenv("PREFIX", "")
     return bool(os.getenv("TERMUX_VERSION") or "com.termux/files/usr" in prefix)
+
+
+def is_freebsd() -> bool:
+    """Return True when running on FreeBSD (including serv00.net hosts).
+
+    FreeBSD reports ``sys.platform == 'freebsd{N}'`` (e.g. ``freebsd13``).
+    Import-safe — no heavy deps.
+    """
+    return sys.platform.startswith("freebsd")
 
 
 _wsl_detected: bool | None = None

@@ -95,7 +95,26 @@ def _get_process_start_time(pid: int) -> Optional[int]:
         # Field 22 in /proc/<pid>/stat is process start time (clock ticks).
         return int(stat_path.read_text().split()[21])
     except (FileNotFoundError, IndexError, PermissionError, ValueError, OSError):
-        return None
+        pass
+
+    # FreeBSD (and other systems without procfs): fall back to `ps` output.
+    # FreeBSD `ps -o lstart=` prints a human-readable start time; we hash it
+    # into a stable integer so equality comparisons (PID reuse detection) still
+    # work: two processes with the same PID but different start times produce
+    # different values.
+    try:
+        result = subprocess.run(
+            ["ps", "-o", "lstart=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        lstart = (result.stdout or "").strip()
+        if result.returncode == 0 and lstart:
+            return int(hashlib.sha256(lstart.encode("utf-8")).hexdigest()[:12], 16)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        pass
+    return None
 
 
 def _read_process_cmdline(pid: int) -> Optional[str]:
@@ -104,11 +123,25 @@ def _read_process_cmdline(pid: int) -> Optional[str]:
     try:
         raw = cmdline_path.read_bytes()
     except (FileNotFoundError, PermissionError, OSError):
-        return None
+        raw = b""
 
-    if not raw:
-        return None
-    return raw.replace(b"\x00", b" ").decode("utf-8", errors="ignore").strip()
+    if raw:
+        return raw.replace(b"\x00", b" ").decode("utf-8", errors="ignore").strip()
+
+    # FreeBSD: procfs is not mounted by default — ask `ps` instead.
+    try:
+        result = subprocess.run(
+            ["ps", "-o", "command=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        cmdline = (result.stdout or "").strip()
+        if result.returncode == 0 and cmdline:
+            return cmdline
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return None
 
 
 def _looks_like_gateway_process(pid: int) -> bool:
@@ -353,6 +386,22 @@ def acquire_scoped_lock(scope: str, identity: str, metadata: Optional[dict[str, 
                                         stale = True
                                     break
                     except (OSError, PermissionError):
+                        pass
+                # FreeBSD: no procfs — check the process state via `ps`.
+                # BSD state letters: T = stopped, 'I'/'Z' = idle/zombie;
+                # a stopped process should be treated as stale so --replace works.
+                if not stale:
+                    try:
+                        _ps_state = subprocess.run(
+                            ["ps", "-o", "state=", "-p", str(existing_pid)],
+                            capture_output=True,
+                            text=True,
+                            timeout=5,
+                        )
+                        _state_letter = (_ps_state.stdout or "").strip()[:1]
+                        if _state_letter in ("T", "Z"):
+                            stale = True
+                    except (OSError, subprocess.TimeoutExpired):
                         pass
         if stale:
             try:
