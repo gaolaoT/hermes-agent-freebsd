@@ -1,5 +1,7 @@
 # 在 serv00.net（FreeBSD）上运行 Hermes Agent
 
+> 📋 **要直接上手？看 [SERV00-DEPLOY.md](SERV00-DEPLOY.md) —— 从注册到 Telegram 对话的逐步操作手册。**
+
 本指南介绍如何将 Hermes Agent 安装到 [serv00.net](https://serv00.com) 的免费 FreeBSD 主机上，并以 Telegram 网关模式长期运行。
 
 > serv00 提供：FreeBSD 13、512MB 内存、3GB 磁盘、最多 20 个进程、无 root 权限。
