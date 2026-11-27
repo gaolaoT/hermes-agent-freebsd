@@ -4,8 +4,11 @@
 
 # Hermes Agent ☤
 
+> ** FreeBSD 移植版** — 本 fork 将 Hermes Agent 移植到 FreeBSD / [serv00.net](https://serv00.com) 免费主机上运行：无需 root、无需 Rust 工具链。详见 [docs/SERV00.md](docs/SERV00.md)。
+
 <p align="center">
   <a href="https://hermes-agent.nousresearch.com/docs/"><img src="https://img.shields.io/badge/Docs-hermes--agent.nousresearch.com-FFD700?style=for-the-badge" alt="Documentation"></a>
+  <a href="https://github.com/gaolaoT/hermes-agent-freebsd/blob/main/docs/SERV00.md"><img src="https://img.shields.io/badge/FreeBSD-serv00.net%20port-AB2B28?style=for-the-badge&logo=freebsd" alt="FreeBSD port"></a>
   <a href="https://discord.gg/NousResearch"><img src="https://img.shields.io/badge/Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord"></a>
   <a href="https://github.com/NousResearch/hermes-agent/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="License: MIT"></a>
   <a href="https://nousresearch.com"><img src="https://img.shields.io/badge/Built%20by-Nous%20Research-blueviolet?style=for-the-badge" alt="Built by Nous Research"></a>
@@ -34,6 +37,15 @@ curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scri
 ```
 
 Works on Linux, macOS, WSL2, and Android via Termux. The installer handles the platform-specific setup for you.
+
+> **🆓 FreeBSD / serv00.net（本 fork 的新增支持）：**
+>
+> ```bash
+> git clone https://github.com/gaolaoT/hermes-agent-freebsd.git ~/hermes-agent
+> bash ~/hermes-agent/scripts/install-serv00.sh
+> ```
+>
+> 一条命令完成安装——使用纯 Python 依赖策略（`jiter` 垫片 + pydantic 1.x），不需要 Rust 工具链和 root 权限。网关通过 nohup + cron 保活运行。详见 [docs/SERV00.md](docs/SERV00.md)。
 
 > **Android / Termux:** The tested manual path is documented in the [Termux guide](https://hermes-agent.nousresearch.com/docs/getting-started/termux). On Termux, Hermes installs a curated `.[termux]` extra because the full `.[all]` extra currently pulls Android-incompatible voice dependencies.
 >
