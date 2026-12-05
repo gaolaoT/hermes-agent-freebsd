@@ -1,7 +1,15 @@
 # FreeBSD dependency constraints for Hermes Agent (serv00.net & similar hosts).
 #
 # Usage:
-#   python -m pip install -e '.[freebsd]' -c constraints-freebsd.txt
+#   Do NOT run: python -m pip install -e '.[freebsd]' -c constraints-freebsd.txt
+#   That can never resolve: pyproject.toml requires pydantic>=2.12.5, while
+#   this file pins pydantic>=1.10.27,<2 (pydantic 2 needs pydantic-core/Rust,
+#   which has no FreeBSD wheel and no cargo on serv00).
+#   Instead, install the package with --no-deps and apply these pins only to
+#   the explicit dependency installs in scripts/install-serv00.sh (and the
+#   FreeBSD branch of scripts/install.sh), e.g.:
+#     python -m pip install -c constraints-freebsd.txt "pydantic>=1.10.27,<2" ...
+#     python -m pip install --no-deps -e .
 #
 # FreeBSD has no binary wheels on PyPI for many Rust/C extensions that the
 # default dependency set pulls in (pydantic-core, cryptography, jiter,

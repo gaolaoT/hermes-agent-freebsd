@@ -32,7 +32,7 @@ Hermes Agent 的标准安装器在 FreeBSD 上会遇到三个问题：
 一条命令完成（约 3–10 分钟）：
 
 ```sh
-git clone https://github.com/gaolaoT/hermes-agent.git ~/hermes-agent
+git clone https://github.com/gaolaoT/hermes-agent-freebsd.git ~/hermes-agent
 bash ~/hermes-agent/scripts/install-serv00.sh
 ```
 
@@ -46,7 +46,7 @@ bash ~/hermes-agent/scripts/install-serv00.sh
 如果 GitHub 访问慢，可以先设置镜像：
 
 ```sh
-export HERMES_REPO_URL=https://gh-proxy.com/https://github.com/gaolaoT/hermes-agent.git
+export HERMES_REPO_URL=https://gh-proxy.com/https://github.com/gaolaoT/hermes-agent-freebsd.git
 ```
 
 安装完成后重新登录 SSH（或 `source ~/.bashrc`），即可使用 `hermes` 命令。

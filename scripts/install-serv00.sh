@@ -20,11 +20,11 @@
 #   - git (serv00 ships it)
 #
 # Usage (SSH into serv00 first):
-#   git clone https://github.com/gaolaoT/hermes-agent.git ~/hermes-agent
+#   git clone https://github.com/gaolaoT/hermes-agent-freebsd.git ~/hermes-agent
 #   bash ~/hermes-agent/scripts/install-serv00.sh
 #
 # Or directly:
-#   fetch -o - https://raw.githubusercontent.com/gaolaoT/hermes-agent/main/scripts/install-serv00.sh | sh
+#   fetch -o - https://raw.githubusercontent.com/gaolaoT/hermes-agent-freebsd/main/scripts/install-serv00.sh | sh
 # ============================================================================
 
 set -e
@@ -40,7 +40,7 @@ log_error()   { echo -e "${RED}✗${NC} $1"; }
 HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
 INSTALL_DIR="${HERMES_INSTALL_DIR:-$HOME/hermes-agent}"
 SKIP_SETUP="${HERMES_SKIP_SETUP:-}"
-CLONE_URL="${HERMES_REPO_URL:-https://github.com/gaolaoT/hermes-agent.git}"
+CLONE_URL="${HERMES_REPO_URL:-https://github.com/gaolaoT/hermes-agent-freebsd.git}"
 
 print_banner() {
     echo ""
@@ -108,7 +108,7 @@ get_repo() {
     if ! git clone --depth 1 "$CLONE_URL" "$INSTALL_DIR"; then
         log_error "Clone failed."
         log_info "If GitHub is slow from your host, set HERMES_REPO_URL to a mirror, e.g.:"
-        log_info "  export HERMES_REPO_URL=https://gh-proxy.com/https://github.com/gaolaoT/hermes-agent.git"
+        log_info "  export HERMES_REPO_URL=https://gh-proxy.com/https://github.com/gaolaoT/hermes-agent-freebsd.git"
         exit 1
     fi
 }
@@ -161,6 +161,13 @@ install_sdks() {
     # aiohttp 3.14.4+ ships a pure-Python wheel (needed by Telegram adapter).
     log_info "Installing aiohttp (pure wheel, >=3.14.4)..."
     $VPIP install --quiet "aiohttp>=3.14.4,<4"
+
+    # python-telegram-bot is required by gateway/platforms/telegram.py.
+    # Plain package (no [webhooks] extra): the gateway defaults to long
+    # polling on serv00, which needs no inbound HTTP. Only add [webhooks]
+    # if TELEGRAM_WEBHOOK_URL is used.
+    log_info "Installing python-telegram-bot (Telegram gateway)..."
+    $VPIP install --quiet "python-telegram-bot>=22.6,<23"
 
     # PyJWT without [crypto] — cryptography is Rust, unavailable here.
     log_info "Installing PyJWT (pure)..."
