@@ -6,7 +6,7 @@
 # Uses uv for desktop/server installs and Python's stdlib venv + pip on Termux.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/gaolaoT/hermes-agent-freebsd/main/scripts/install.sh | bash
 #
 # Or with options:
 #   curl -fsSL ... | bash -s -- --no-venv --skip-setup
@@ -26,8 +26,8 @@ NC='\033[0m' # No Color
 BOLD='\033[1m'
 
 # Configuration
-REPO_URL_SSH="git@github.com:NousResearch/hermes-agent.git"
-REPO_URL_HTTPS="https://github.com/NousResearch/hermes-agent.git"
+REPO_URL_SSH="git@github.com:gaolaoT/hermes-agent-freebsd.git"
+REPO_URL_HTTPS="https://github.com/gaolaoT/hermes-agent-freebsd.git"
 HERMES_HOME="$HOME/.hermes"
 INSTALL_DIR="${HERMES_INSTALL_DIR:-$HERMES_HOME/hermes-agent}"
 PYTHON_VERSION="3.11"
@@ -872,24 +872,43 @@ install_deps() {
 
         "$PIP_PYTHON" -m pip install --upgrade pip setuptools wheel >/dev/null
 
-        # FreeBSD constraints pin pure-Python versions of deps whose binary
-        # wheels are not published for FreeBSD (Rust/Cython extensions).
-        CONSTRAINT_ARGS=""
-        if [ -f "constraints-freebsd.txt" ]; then
-            CONSTRAINT_ARGS="-c constraints-freebsd.txt"
-        fi
-
-        # serv00 has no Rust toolchain and no compiled wheels for many deps;
-        # install a curated extra set mirroring the Termux profile, then
-        # fall back to base install if any extra fails.
-        FREEBSD_EXTRAS="cron,cli,pty,mcp"
-        if ! "$PIP_PYTHON" -m pip install -e ".[$FREEBSD_EXTRAS]" $CONSTRAINT_ARGS; then
-            log_warn "FreeBSD feature install failed, trying base install..."
-            if ! "$PIP_PYTHON" -m pip install -e "." $CONSTRAINT_ARGS; then
-                log_error "Package installation failed on FreeBSD."
-                log_info "See docs/SERV00.md for manual dependency installation guidance."
-                exit 1
-            fi
+        # FreeBSD: no Rust toolchain and no compiled wheels for many deps.
+        # A resolver-based `pip install -e .` can never work here:
+        # pyproject.toml requires pydantic>=2.12.5, while FreeBSD can only
+        # use pure-Python pydantic 1.x (pydantic-core needs cargo). So install
+        # the package with --no-deps and add the pure-Python dep set
+        # explicitly — the same set scripts/install-serv00.sh uses.
+        # NOTE: mcp is intentionally NOT installed (mcp>=1.2 requires
+        # pydantic>=2; see docs/SERV00.md Known limitations).
+        "$PIP_PYTHON" -m pip install --quiet --no-deps "openai>=2.21.0,<3" "anthropic>=0.39.0,<1"
+        "$PIP_PYTHON" -m pip install --quiet \
+            "pydantic>=1.10.27,<2" \
+            "anyio>=3.5.0,<5" \
+            "distro>=1.7.0,<2" \
+            "docstring-parser<1,>=0.15" \
+            "httpx[socks]>=0.28.1,<1" \
+            "sniffio" \
+            "tqdm>4" \
+            "typing-extensions<5,>=4.11" \
+            "aiohttp>=3.14.4,<4" \
+            "PyJWT>=2.12.0,<3" \
+            "python-telegram-bot>=22.6,<23" \
+            "python-dotenv>=1.2.1,<2" \
+            "fire>=0.7.1,<1" \
+            "rich>=14.3.3,<15" \
+            "tenacity>=9.1.4,<10" \
+            "pyyaml>=6.0.2,<7" \
+            "requests>=2.33.0,<3" \
+            "jinja2>=3.1.5,<4" \
+            "prompt_toolkit>=3.0.52,<4" \
+            "edge-tts>=7.2.7,<8" \
+            "croniter>=6.0.0,<7" \
+            "simple-term-menu>=1.0,<2" \
+            "ptyprocess>=0.7.0,<1"
+        if ! "$PIP_PYTHON" -m pip install --quiet --no-deps -e .; then
+            log_error "Package installation failed on FreeBSD."
+            log_info "See docs/SERV00.md for manual dependency installation guidance."
+            exit 1
         fi
 
         log_success "Main package installed"

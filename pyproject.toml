@@ -80,6 +80,9 @@ freebsd = [
   # FreeBSD, so this extra is intentionally minimal. Use together with
   # constraints-freebsd.txt and the jiter shim in packaging/freebsd/.
   # See docs/SERV00.md for the full install procedure.
+  # FreeBSD installs must use --no-deps plus the explicit pure-Python dep set
+  # in scripts/install-serv00.sh; `pip install -e '.[freebsd]'` cannot resolve
+  # because the core dependencies require pydantic>=2 (Rust).
   "hermes-agent[cron]",
   "hermes-agent[cli]",
   "hermes-agent[pty]",

@@ -428,12 +428,48 @@ def _freebsd_start_gateway_background() -> int:
         return 0
 
 
+def _freebsd_crontab_backup_path() -> Path:
+    """Path of the backup copy of the user's crontab, written before we
+    replace it (see `_freebsd_install_cron_keepalive`)."""
+    return _freebsd_gateway_log_path().parent / "crontab.backup"
+
+
+def _freebsd_read_crontab() -> tuple[bool, str]:
+    """Read the current crontab.
+
+    Returns ``(ok, entries)``. ``ok`` is False when the read failed for a
+    reason other than "no crontab yet" — callers must NOT treat that as an
+    empty crontab, or installing would silently wipe the user's existing
+    entries.
+    """
+    try:
+        current = subprocess.run(
+            ["crontab", "-l"], capture_output=True, text=True, timeout=10
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False, ""
+    if current.returncode == 0:
+        return True, current.stdout or ""
+    # `crontab -l` exits non-zero with "no crontab for <user>" when the
+    # user simply has no crontab yet — that is an empty crontab, not a
+    # failure. Any other failure (permissions, daemon down, ...) must
+    # not be mistaken for one.
+    if "no crontab" in (current.stderr or "").lower():
+        return True, ""
+    return False, ""
+
+
 def _freebsd_install_cron_keepalive() -> bool:
     """Install a cron entry that restarts the gateway if it is not running.
 
     serv00 and other FreeBSD shared hosts periodically reap long-running
     processes; a frequent crontab job acts as a poor man's service manager.
     Uses the standard `crontab` command available on FreeBSD.
+
+    Safety: the existing crontab is backed up before it is replaced, and
+    the install aborts (leaving the crontab untouched) when the current
+    crontab cannot be read — a failed `crontab -l` must never be treated
+    as "the user has no entries".
     """
     entry = (
         "*/5 * * * * {hermes} gateway ensure-running >> {log} 2>&1"
@@ -441,40 +477,98 @@ def _freebsd_install_cron_keepalive() -> bool:
         hermes=" ".join(_freebsd_hermes_entrypoint()),
         log=_freebsd_gateway_log_path(),
     )
+    ok, existing = _freebsd_read_crontab()
+    if not ok:
+        print("⚠ Could not read current crontab — leaving it untouched")
+        print("  (refusing to overwrite a crontab we cannot read).")
+        return False
+    if "gateway ensure-running" in existing:
+        return True  # already installed
+    # Back up the current crontab before replacing it, so a failed or
+    # interrupted install can be undone by hand.
     try:
-        current = subprocess.run(
-            ["crontab", "-l"], capture_output=True, text=True, timeout=10
-        )
-        existing = (current.stdout or "") if current.returncode == 0 else ""
-        if "gateway ensure-running" in existing:
-            return True  # already installed
-        merged = (existing.rstrip() + "\n" + entry + "\n").lstrip("\n")
+        _freebsd_crontab_backup_path().write_text(existing, encoding="utf-8")
+    except OSError:
+        pass  # backup is best-effort; the install itself is still safe
+    merged = (existing.rstrip() + "\n" + entry + "\n").lstrip("\n")
+    try:
         proc = subprocess.run(
             ["crontab", "-"], input=merged, capture_output=True, text=True, timeout=10
         )
-        return proc.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
+    if proc.returncode != 0:
+        return False
+    # Verify the entry actually landed; if it did not, restore the backup
+    # instead of leaving a half-written crontab behind.
+    ok_after, after = _freebsd_read_crontab()
+    if not ok_after or "gateway ensure-running" not in after:
+        try:
+            subprocess.run(
+                ["crontab", "-"], input=existing,
+                capture_output=True, text=True, timeout=10,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        return False
+    return True
 
 
 def _freebsd_remove_cron_keepalive() -> bool:
+    # A failed read is reported as a failure now: previously this returned
+    # True ("removed") when `crontab -l` failed, claiming success while
+    # the entry was still in place.
+    ok, existing = _freebsd_read_crontab()
+    if not ok:
+        return False
+    lines = [
+        line for line in existing.splitlines()
+        if "gateway ensure-running" not in line
+    ]
     try:
-        current = subprocess.run(
-            ["crontab", "-l"], capture_output=True, text=True, timeout=10
-        )
-        if current.returncode != 0:
-            return True
-        lines = [
-            line for line in (current.stdout or "").splitlines()
-            if "gateway ensure-running" not in line
-        ]
         proc = subprocess.run(
             ["crontab", "-"], input="\n".join(lines) + "\n",
             capture_output=True, text=True, timeout=10
         )
-        return proc.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
+    return proc.returncode == 0
+
+
+def _freebsd_wait_gateway_alive(pid: int, timeout: float = 30.0) -> str:
+    """Wait until the spawned gateway proves it is alive.
+
+    ``Popen`` returning a PID only proves the process was spawned, not
+    that it survived startup: a config error (bad token, missing key)
+    kills it within seconds, and reporting "started" then lets cron
+    restart it every 5 minutes forever. So poll until the gateway writes
+    its PID file — ``gateway/run.py`` writes it only after the adapters
+    start successfully — and that PID is the one we spawned.
+
+    Returns "confirmed" (PID file matches the spawned PID), "starting"
+    (still alive after the full wait, but no PID file yet — e.g. a slow
+    adapter connect on a shared host), or "dead" (the process exited).
+    """
+    import time
+
+    from gateway.status import get_running_pid
+
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return "dead"
+        except PermissionError:
+            pass  # exists, just not ours to signal; treat as alive
+        try:
+            if get_running_pid() == pid:
+                return "confirmed"
+        except Exception:
+            pass
+        if time.monotonic() >= deadline:
+            return "starting"
+        time.sleep(0.5)
 
 
 def freebsd_gateway_ensure_running() -> None:
@@ -483,15 +577,41 @@ def freebsd_gateway_ensure_running() -> None:
     pid = get_running_pid()
     if pid:
         return
+    # A gateway may be alive but still starting (no PID file yet); do not
+    # spawn a duplicate — that would leak processes up to serv00's limit.
+    if find_gateway_pids():
+        return
     spawned = _freebsd_start_gateway_background()
-    if spawned:
+    if not spawned:
+        return
+    state = _freebsd_wait_gateway_alive(spawned, timeout=30.0)
+    if state == "confirmed":
         print(f"[keepalive] gateway was down — restarted as PID {spawned}")
+    elif state == "starting":
+        print(f"[keepalive] gateway starting as PID {spawned} (not yet confirmed)")
+    else:
+        print(f"[keepalive] gateway exited during startup (PID {spawned}) — see {_freebsd_gateway_log_path()}")
 
 
 def freebsd_gateway_install() -> None:
     """Install the gateway as a nohup background process + cron keepalive."""
     pid = _freebsd_start_gateway_background()
     if not pid:
+        sys.exit(1)
+    state = _freebsd_wait_gateway_alive(pid)
+    if state == "dead":
+        print(f"✗ Gateway exited during startup (PID {pid}) — check the log:")
+        print(f"  {_freebsd_gateway_log_path()}")
+        print("  Fix the configuration, then re-run: hermes gateway install")
+        sys.exit(1)
+    if state == "starting":
+        # Alive but unconfirmed: do NOT install the cron keepalive — the
+        # keepalive only sees the PID file, so it would spawn a duplicate
+        # gateway every 5 minutes. Let the user confirm, then re-run.
+        print(f"⚠ Gateway process is running (PID {pid}) but has not confirmed startup yet")
+        print(f"  Logs: {_freebsd_gateway_log_path()}")
+        print("  Check status with: hermes gateway status")
+        print("  If it comes up, re-run: hermes gateway install")
         sys.exit(1)
     print(f"✓ Gateway started in background (PID {pid})")
     print(f"  Logs: {_freebsd_gateway_log_path()}")
@@ -518,6 +638,17 @@ def freebsd_gateway_start() -> None:
     pid = _freebsd_start_gateway_background()
     if not pid:
         sys.exit(1)
+    state = _freebsd_wait_gateway_alive(pid)
+    if state == "dead":
+        print(f"✗ Gateway exited during startup (PID {pid}) — check the log:")
+        print(f"  {_freebsd_gateway_log_path()}")
+        sys.exit(1)
+    if state == "starting":
+        print(f"⚠ Gateway process is running (PID {pid}) but has not confirmed startup yet")
+        print(f"  Logs: {_freebsd_gateway_log_path()}")
+        print("  Check status with: hermes gateway status")
+        print("  Stop with: hermes gateway stop")
+        return
     print(f"✓ Gateway started in background (PID {pid})")
     print(f"  Logs: {_freebsd_gateway_log_path()}")
     print("  Stop with: hermes gateway stop")

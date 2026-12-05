@@ -160,3 +160,23 @@ def parse_string(data: Union[str, bytes], *, partial_mode: Optional[str] = None)
 def from_json(data: Union[str, bytes], *, partial_mode: Optional[str] = None) -> Any:
     """Alias for parse_string — the API the SDKs call."""
     return parse_string(data, partial_mode=partial_mode)
+
+
+def to_json(
+    value: Any,
+    *,
+    indent: Optional[Union[int, str]] = None,
+    ensure_ascii: bool = False,
+) -> bytes:
+    """Serialize to JSON bytes, mirroring ``jiter.to_json``.
+
+    The Rust original returns UTF-8 bytes and does not escape non-ASCII
+    by default; match that so callers that round-trip through ``to_json``
+    see the same bytes they would get from the real extension. Values
+    that are not natively JSON-serializable fall back to ``str(value)``
+    (the shim has no Rust fast path for datetimes/bytes, so this keeps
+    serialization total instead of raising mid-stream).
+    """
+    return json.dumps(
+        value, indent=indent, ensure_ascii=ensure_ascii, default=str
+    ).encode("utf-8")
