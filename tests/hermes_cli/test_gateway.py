@@ -267,3 +267,67 @@ class TestWaitForGatewayExit:
 
         assert killed == 2
         assert calls == [(11, True), (22, True)]
+
+
+class TestFreebsdCronKeepalive:
+    """FreeBSD cron keepalive must never wipe an unreadable crontab."""
+
+    def _fake_crontab(self, monkeypatch, initial, fail_read=False):
+        state = {"text": initial, "writes": []}
+
+        def fake_run(cmd, capture_output=False, text=False, timeout=None, input=None, **kwargs):
+            if cmd == ["crontab", "-l"]:
+                if fail_read:
+                    return SimpleNamespace(returncode=1, stdout="", stderr="crontab: permission denied")
+                if state["text"] == "":
+                    return SimpleNamespace(returncode=1, stdout="", stderr="crontab: no crontab for testuser")
+                return SimpleNamespace(returncode=0, stdout=state["text"], stderr="")
+            if cmd == ["crontab", "-"]:
+                state["text"] = input or ""
+                state["writes"].append(input or "")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            raise AssertionError(f"Unexpected command: {cmd}")
+
+        monkeypatch.setattr(gateway.subprocess, "run", fake_run)
+        return state
+
+    def test_install_preserves_existing_entries_and_backs_up(self, monkeypatch, tmp_path):
+        state = self._fake_crontab(monkeypatch, "0 0 * * * /usr/bin/backup.sh\n")
+        monkeypatch.setattr(gateway, "_freebsd_gateway_log_path", lambda: tmp_path / "gateway.log")
+
+        assert gateway._freebsd_install_cron_keepalive() is True
+        assert "backup.sh" in state["text"]
+        assert "gateway ensure-running" in state["text"]
+        backup = tmp_path / "crontab.backup"
+        assert backup.read_text() == "0 0 * * * /usr/bin/backup.sh\n"
+
+    def test_install_refuses_when_crontab_unreadable(self, monkeypatch, tmp_path):
+        state = self._fake_crontab(monkeypatch, "0 0 * * * /usr/bin/backup.sh\n", fail_read=True)
+        monkeypatch.setattr(gateway, "_freebsd_gateway_log_path", lambda: tmp_path / "gateway.log")
+
+        assert gateway._freebsd_install_cron_keepalive() is False
+        assert state["writes"] == []  # never overwrote the unreadable crontab
+
+    def test_remove_reports_failure_when_crontab_unreadable(self, monkeypatch):
+        self._fake_crontab(monkeypatch, "0 0 * * * /usr/bin/backup.sh\n", fail_read=True)
+        assert gateway._freebsd_remove_cron_keepalive() is False
+
+
+class TestFreebsdGatewayLiveness:
+    def test_wait_reports_dead_when_process_exits(self, monkeypatch):
+        def fake_kill(pid, sig):
+            raise ProcessLookupError
+
+        monkeypatch.setattr(gateway.os, "kill", fake_kill)
+        assert gateway._freebsd_wait_gateway_alive(1234, timeout=5.0) == "dead"
+
+    def test_wait_reports_confirmed_when_pidfile_matches(self, monkeypatch):
+        monkeypatch.setattr(gateway.os, "kill", lambda pid, sig: None)
+        monkeypatch.setattr("gateway.status.get_running_pid", lambda: 1234)
+        assert gateway._freebsd_wait_gateway_alive(1234, timeout=5.0) == "confirmed"
+
+    def test_wait_reports_starting_when_alive_without_pidfile(self, monkeypatch):
+        monkeypatch.setattr(gateway.os, "kill", lambda pid, sig: None)
+        monkeypatch.setattr("gateway.status.get_running_pid", lambda: None)
+        monkeypatch.setattr("time.sleep", lambda _: None)
+        assert gateway._freebsd_wait_gateway_alive(1234, timeout=0.05) == "starting"

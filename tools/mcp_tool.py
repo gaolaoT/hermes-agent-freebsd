@@ -1197,29 +1197,42 @@ def _snapshot_child_pids() -> set:
     except (FileNotFoundError, OSError, ValueError):
         pass
 
-    # FreeBSD: /proc is not mounted by default; use sysctl.
-    # kern.proc.pid returns a struct whose ppid field (index 8, big-endian)
-    # lets us collect all processes whose parent is us. It is slow over all
-    # PIDs, so we only walk them when the direct query is unavailable.
+    # FreeBSD: /proc is not mounted by default; use `ps`, the same
+    # approach gateway/status.py already uses on FreeBSD.
+    #
+    # NOTE: an earlier version parsed `sysctl kern.proc.all` output as
+    # struct kinfo_proc records, but the offsets were wrong (it read the
+    # ppid from the ki_tracep pointer slot and the pid from the ki_args
+    # pointer slot), so the "children" it returned were essentially
+    # random PIDs — and _kill_orphaned_mcp_children() would then SIGKILL
+    # those unrelated processes on shutdown. Do not go back to parsing
+    # kinfo_proc by hand: the layout differs across FreeBSD versions and
+    # architectures, and there is no safe way to validate it here.
     try:
-        import struct
         import sys as _sys
         if _sys.platform.startswith("freebsd"):
             out = subprocess.run(
-                ["sysctl", "kern.proc.all"], capture_output=True, timeout=10
+                ["ps", "-ax", "-o", "pid=", "-o", "ppid="],
+                capture_output=True, text=True, timeout=10,
             )
-            children = set()
-            # Each record: struct kinfo_proc (large); ppid lives at offset
-            # 8 * 4 bytes (p_ppid, ki_ppid). Layout is stable for this use.
-            rec_size = 1088  # sizeof(struct kinfo_proc) on FreeBSD 13 amd64
-            raw = out.stdout
-            for off in range(0, len(raw) - rec_size + 1, rec_size):
-                ppid = struct.unpack_from("@i", raw, off + 8 * 4)[0]
-                if ppid == my_pid:
-                    pid = struct.unpack_from("@i", raw, off + 12)[0]
-                    if pid != my_pid:
+            if out.returncode == 0:
+                children = set()
+                for line in out.stdout.splitlines():
+                    parts = line.split()
+                    if len(parts) != 2:
+                        continue
+                    try:
+                        pid, ppid = int(parts[0]), int(parts[1])
+                    except ValueError:
+                        continue
+                    if ppid == my_pid and pid != my_pid and pid > 0:
                         children.add(pid)
-            return children
+                return children
+            logger.warning(
+                "FreeBSD child-PID snapshot via ps failed (rc=%s); "
+                "orphaned MCP stdio processes may not be cleaned up",
+                out.returncode,
+            )
     except Exception:
         pass
 
